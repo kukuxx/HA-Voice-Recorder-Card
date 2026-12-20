@@ -6,12 +6,30 @@ from homeassistant.components.http import StaticPathConfig
 
 from .const import (
     DOMAIN, 
+    BASE_URL,
     FRONTEND_URL,
+    LANGUAGE_SCRIPT,
+    RECORDER_SCRIPT,
     RECORDER_VER,
-    SCRIPT_URL,
+    CARD_URL,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+async def async_register_frontend_paths(hass):
+    """Register static paths for the lifetime of Home Assistant."""
+    await hass.http.async_register_static_paths(
+        [
+            StaticPathConfig(
+                f"{BASE_URL}/{filename}",
+                hass.config.path(f"custom_components/{DOMAIN}/{filename}"),
+                False,
+            )
+            for filename in (CARD_URL, RECORDER_SCRIPT, LANGUAGE_SCRIPT)
+        ]
+    )
+    _LOGGER.info("Registered static paths for %s", BASE_URL)
 
 
 async def async_setup_frontend(hass, entity_id):
@@ -19,19 +37,6 @@ async def async_setup_frontend(hass, entity_id):
     version = hass.data[DOMAIN][entity_id][RECORDER_VER]
 
     try:
-        # Register the static resource for the custom card
-        await hass.http.async_register_static_paths(
-            [
-                StaticPathConfig(
-                    FRONTEND_URL,
-                    hass.config.path(
-                        f"custom_components/{DOMAIN}{SCRIPT_URL}"
-                    ),
-                    False,
-                )
-            ]
-        )
-        _LOGGER.info("Registered static path for %s", FRONTEND_URL)
 
         if (lovelace_data := hass.data.get("lovelace")) is None:
             _LOGGER.warning("Can not access the lovelace data")
@@ -65,7 +70,7 @@ async def async_setup_frontend(hass, entity_id):
                         new_url
                     )
                     
-            elif r_url.startswith(SCRIPT_URL):
+            elif r_url.startswith(CARD_URL):
                 await resources.async_delete_item(r["id"])
                 _LOGGER.info("Deleted outdated resource: %s", r_url)
 

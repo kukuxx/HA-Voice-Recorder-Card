@@ -13,5 +13,7 @@ TASK_CANCEL = "task_cancel"
 
 DEFAULT_SAVE_PATH = "/config/www/recordings"
 BASE_URL = "/voice-recorder"
-SCRIPT_URL = "/voice-recorder-card.js"
-FRONTEND_URL = BASE_URL + SCRIPT_URL
+CARD_URL = "voice-recorder-card.js"
+RECORDER_SCRIPT = "recorder.mp3.min.js"
+LANGUAGE_SCRIPT = "en-US.js"
+FRONTEND_URL = f"{BASE_URL}/{CARD_URL}"

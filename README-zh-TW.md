@@ -45,9 +45,10 @@ event_options:
   - All     // 選項1為預設事件名稱
   - Living Room
   - Kitchen
+show_dropdown: true  # 設為 false 可隱藏事件名稱下拉選單。
 notify: bool    // 預設為false
 button_mode: click or hold    // 預設為click
-volume_gain: 2    // 預設為2
+volume_gain: 1    # 預設為 1，不套用增益
 audio_quality: good    // 預設為good
 ```
 > [!Tip]
@@ -55,8 +56,9 @@ audio_quality: good    // 預設為good
 > 2.event_options是事件名稱選項，可以預先填入多個事件名稱，可選。<br>
 > 3.notify可以設定錄音成功是否發送通知，可選。<br>
 > 4.button_mode可以設定錄音按鈕是點擊還是長按，可選。<br>
-> 5.volume_gain可以設定錄音音量增益，可選，建議不要設定過大增益造成音質降低。<br>
-> 6.audio_quality可以設定錄音品質，可選。<br>
+> 5. volume_gain 可設定錄音音量增益，範圍為 0 到 10，預設為 1。小於 1 可降低音量，過大增益可能降低音質。<br>
+> 6.audio_quality可以設定錄音品質，basic (16k/128)，good (22k/160)，high (44k/192)，ultra (48k/256)，可選。<br>
+> 7. `show_dropdown` 預設為 `true`。設為 `false` 時會隱藏下拉選單，每次錄音使用 `event_options` 的第一個名稱。未設定選項時，事件名稱為空。
 
 > [!Important]
 > **你無需手動建立資料夾，整合會根據你設定的路徑自動建立資料夾，**<br>

@@ -47,9 +47,10 @@ event_options:
   - All     // option1 is default eventname
   - Living Room
   - Kitchen
+show_dropdown: true  # Set to false to hide the event name dropdown.
 notify: bool    // The default value is false.
 button_mode: click or hold    // The default value is click.
-volume_gain: 2    // The default value is 2.
+volume_gain: 1    # Default is 1 (no gain).
 audio_quality: good    // The default value is good.
 ```
 > [!Tip]
@@ -57,8 +58,9 @@ audio_quality: good    // The default value is good.
 > 2. event_options(optional) is the event name option, multiple names can be pre-set.<br>
 > 3. notify (optional) determines whether a notification is sent when a file is successfully saved.<br>
 > 4.button_mode (optional) determines whether the button is in click or hold mode.<br>
-> 5. volume_gain (optional) determines the volume gain of the recording. It is recommended not to set too large a gain to reduce the sound quality.<br>
-> 6. audio_quality (optional) determines the audio quality of the recording.
+> 5. volume_gain (optional) sets the recording gain from 0 to 10. The default is 1. Values below 1 reduce volume, and high gains may reduce sound quality.<br>
+> 6. `audio_quality` (optional) sets the recording quality. Available options are `basic` (16k/128), `good` (22k/160), `high` (44k/192), and `ultra` (48k/256).
+> 7. `show_dropdown` defaults to `true`. When set to `false`, the dropdown is hidden and the first `event_options` name is used for every recording. Without options, the event name is empty.
 
 > [!Important]
 > **You don’t need to create a folder manually. The integration will automatically create a folder based on the path you’ve set.**<br>

@@ -179,4 +179,7 @@ logs/
 *.log
 *.log.gz
 
+# test files
+test/
+tests/
 

@@ -4,9 +4,16 @@ class VoiceRecorderCard extends HTMLElement {
         this.recorder = null;
         this.isRecording = false;
         this._hass = null;
-        this.MAX_DURATION = 300000; // Maximum record time (milliseconds)
+        this.MAX_DURATION = 300000;
         this.recordingTimeout = null;
         this.recorderInitialized = false;
+        this._starting = false;
+        this._stopping = false;
+        this._session = 0;
+        this._onVisibilityChange = () => {
+            if (document.hidden) this.stopRecording();
+        };
+        this._onPageHide = () => this._disposeRecorder();
     }
 
     setConfig(config) {
@@ -14,15 +21,16 @@ class VoiceRecorderCard extends HTMLElement {
             throw new Error("Invalid button_mode");
         }
 
+        if (this.config) this._disposeRecorder();
         this.config = config;
         this.options = config.event_options || null;
+        this.showDropdown = config.show_dropdown !== false;
         this.notify = config.notify || false;
         this.button_mode = config.button_mode || 'click'
-        // Volume gain setting, default is 1.0 (no gain), range 1.0 - 10.0
-        this.volumeGain = Math.max(1.0, Math.min(10.0, config.volume_gain || 2.0));
-        // Sound quality level settings: basic (16k/128), good (22k/160), high (44k/192), ultra (48k/256)
+        const gain = Number(config.volume_gain ?? 1.0);
+        this.volumeGain = Number.isFinite(gain) ? Math.max(0, Math.min(10, gain)) : 1.0;
         this.audioQuality = config.audio_quality || 'good';
-        this.attachShadow({ mode: 'open' });
+        if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
         this._buildCard();
     }
 
@@ -77,12 +85,10 @@ class VoiceRecorderCard extends HTMLElement {
                 opacity: 0.9;
             }
             
-            /* 錄音狀態的紅色樣式 */
             ha-button.recording::part(base) {
                 background-color: #ff0000 !important;
             }
 
-             /* 添加脈衝動畫效果 */
              ha-button.recording::part(base) {
                  animation: pulse-red 1.5s infinite;
              }
@@ -100,44 +106,34 @@ class VoiceRecorderCard extends HTMLElement {
              }
         `;
 
+        // 事件名稱下拉選單
         const content = document.createElement('div');
         content.className = 'card-content';
 
-        // Add eventname menu
-        const eventnameSelect = document.createElement('ha-select');
-        eventnameSelect.id = 'eventnameInput';
+        this._defaultEventName = this.options?.length ? String(this.options[0]) : '';
+        if (this.showDropdown) {
+            const eventnameSelect = document.createElement('ha-select');
+            eventnameSelect.id = 'eventnameInput';
 
-        // Add options
-        if (this.options && this.options.length > 0) {
-            eventnameSelect.options = this.options.map(o => ({
-                value: String(o),
-                label: String(o)
-            }));
+            if (this.options && this.options.length > 0) {
+                eventnameSelect.options = this.options.map(o => ({
+                    value: String(o),
+                    label: String(o)
+                }));
+                eventnameSelect.value = String(this.options[0]);
+            } else {
+                eventnameSelect.options = [{ value: '0', label: 'Select event name' }];
+                eventnameSelect.value = '0';
+            }
 
-            eventnameSelect.value = String(this.options[0]);
-
-        } else {
-            eventnameSelect.options = [{
-                value: '0',
-                label: 'Select event name'
-            }];
-
-            eventnameSelect.value = '0';
+            eventnameSelect.addEventListener('selected', (e) => {
+                const newValue = String(e.detail?.value ?? e.target.value ?? '0');
+                if (eventnameSelect.value !== newValue) eventnameSelect.value = newValue;
+            });
+            content.appendChild(eventnameSelect);
         }
 
-        // Listen selected event
-        eventnameSelect.addEventListener('selected', (e) => {
-            const val = e.detail?.value ?? e.target.value;
-            const newValue = String(val ?? '0');
-
-            if (eventnameSelect.value !== newValue) {
-                eventnameSelect.value = newValue;
-            }
-        });
-
-        content.appendChild(eventnameSelect);
-
-        // Add record button
+        // 錄音按鈕
         const recordButton = document.createElement('ha-button');
         recordButton.raised = true;
         recordButton.id = 'recordButton';
@@ -146,7 +142,7 @@ class VoiceRecorderCard extends HTMLElement {
         `;
         if (this.button_mode === 'click') {
             recordButton.addEventListener('click', () => {
-                if (this.isRecording) {
+                if (this.isRecording || this._starting) {
                     this.stopRecording();
                 } else {
                     this.startRecording();
@@ -161,6 +157,7 @@ class VoiceRecorderCard extends HTMLElement {
                 e.preventDefault();
                 this.stopRecording();
             });
+            recordButton.addEventListener('pointercancel', () => this.stopRecording());
         }
 
         content.appendChild(recordButton);
@@ -174,129 +171,111 @@ class VoiceRecorderCard extends HTMLElement {
         this.shadowRoot.appendChild(card);
     }
 
-    async initRecorder() {
-        // 避免重複初始化
-        if (this.recorderInitialized && this.recorder) {
-            return Promise.resolve();
-        }
-
-        return new Promise((resolve, reject) => {
+    static _loadRecorder() {
+        if (VoiceRecorderCard._recorderLibrary) return VoiceRecorderCard._recorderLibrary;
+        const loadScript = (src) => new Promise((resolve, reject) => {
             const script = document.createElement('script');
-            script.src = 'https://cdn.jsdelivr.net/gh/kukuxx/Recorder@master/recorder.mp3.min.js';
-
-            script.onload = () => {
-                // 載入英文語言包並設置語言為英文（避免簡體中文輸出）
-                if (window.Recorder && window.Recorder.i18n) {
-                    const i18nScript = document.createElement('script');
-                    i18nScript.src = 'https://cdn.jsdelivr.net/gh/kukuxx/Recorder@master/src/i18n/en-US.js';
-                    i18nScript.onload = () => {
-                        window.Recorder.i18n.lang = "en-US";
-                        console.log('Recorder language set to English');
-                        this._continueRecorderInit(resolve, reject);
-                    };
-                    i18nScript.onerror = () => {
-                        // 如果載入英文語言包失敗，則使用zh-CN
-                        window.Recorder.i18n.lang = "zh-CN";
-                        console.warn('Failed to load English language pack, some text may still be in Chinese');
-                        this._continueRecorderInit(resolve, reject);
-                    };
-                    document.head.appendChild(i18nScript);
-                } else {
-                    this._continueRecorderInit(resolve, reject);
-                }
-            };
-
+            script.src = src;
+            script.onload = resolve;
             script.onerror = () => {
-                this._showError('錄音器外掛載入失敗');
-                reject(new Error('腳本載入失敗'));
+                script.remove();
+                reject(new Error('Failed to load script'));
             };
-
-            // 避免重複添加script標籤
-            if (!document.querySelector('script[src="https://cdn.jsdelivr.net/gh/kukuxx/Recorder@master/recorder.mp3.min.js"]')) {
-                document.body.appendChild(script);
-            } else {
-                // 如果script已存在，直接初始化
-                script.onload();
+            document.head.appendChild(script);
+        });
+        const base = '/voice-recorder/';
+        VoiceRecorderCard._recorderLibrary = (async () => {
+            if (!window.Recorder) await loadScript(base + 'recorder.mp3.min.js');
+            if (!window.Recorder) throw new Error('Failed to load recorder library');
+            if (window.Recorder.i18n) {
+                try {
+                    await loadScript(base + 'en-US.js');
+                    window.Recorder.i18n.lang = 'en-US';
+                } catch {
+                    window.Recorder.i18n.lang = 'zh-CN';
+                    console.warn('Failed to load English language pack');
+                }
             }
+        })().catch((error) => {
+            VoiceRecorderCard._recorderLibrary = null;
+            throw error;
+        });
+        return VoiceRecorderCard._recorderLibrary;
+    }
+
+    async initRecorder(session) {
+        await VoiceRecorderCard._loadRecorder();
+        if (session !== this._session) return false;
+        return new Promise((resolve, reject) => {
+            this._continueRecorderInit(resolve, reject, session);
         });
     }
 
-    _continueRecorderInit(resolve, reject) {
-        // 根據音質等級設定參數
+    _continueRecorderInit(resolve, reject, session) {
         const qualitySettings = this._getQualitySettings();
 
         this.recorder = Recorder({
             type: "mp3",
             sampleRate: qualitySettings.sampleRate,
             bitRate: qualitySettings.bitRate,
-            // 音頻設置：關閉自動增益控制，使用自訂的增益處理
             audioTrackSet: {
-                autoGainControl: false, // 關閉自動增益控制，避免與自訂增益處理衝突
+                autoGainControl: false,
                 echoCancellation: true,
                 noiseSuppression: true
             },
-            // 當使用音量增益時，禁用設備卡頓補償功能
             disableEnvInFix: this.volumeGain !== 1.0,
             onProcess: (buffers, powerLevel, bufferDuration, bufferSampleRate, newBufferIdx, asyncEnd) => {
-                // 只能修改或替換上次回調以來新增的buffer
                 if (this.volumeGain !== 1.0 && buffers && newBufferIdx < buffers.length) {
-                    // 只處理新的buffer（從 newBufferIdx 開始到結尾）
                     for (let i = newBufferIdx; i < buffers.length; i++) {
                         if (buffers[i] && buffers[i].length > 0) {
-                            // 創建新的增益處理後的buffer來替換原buffer
                             const originalBuffer = buffers[i];
                             const gainedBuffer = new Int16Array(originalBuffer.length);
 
-                            // 應用音量增益 - 使用軟限制器改善音質
                             for (let j = 0; j < originalBuffer.length; j++) {
                                 let sample = originalBuffer[j] * this.volumeGain;
 
-                                // 軟限制器：使用 tanh 函數平滑限制，減少削波失真
-                                if (Math.abs(sample) > 16384) { // 當超過一半範圍時開始軟限制
-                                    const sign = sample >= 0 ? 1 : -1;
-                                    const normalizedSample = Math.abs(sample) / 32767;
-                                    // 使用 tanh 函數進行軟限制
-                                    const limitedSample = Math.tanh(normalizedSample * 2) * 32767 * sign;
-                                    sample = limitedSample;
-                                } else {
-                                    // 在安全範圍內直接使用
-                                    sample = Math.max(-32768, Math.min(32767, sample));
+                                const threshold = 16384;
+                                const magnitude = Math.abs(sample);
+                                if (magnitude > threshold) {
+                                    const headroom = 32767 - threshold;
+                                    sample = Math.sign(sample) * (threshold +
+                                        headroom * Math.tanh((magnitude - threshold) / headroom));
                                 }
 
                                 gainedBuffer[j] = Math.round(sample);
                             }
 
-                            // 替換原buffer
                             buffers[i] = gainedBuffer;
 
-                            // // 調試日誌（僅第一個buffer）
-                            // if (i === newBufferIdx && originalBuffer.length > 0) {
-                            //     console.log(`音量增益處理: ${this.volumeGain}x, 原始: ${originalBuffer[0]}, 處理後: ${gainedBuffer[0]}, 緩衝區長度: ${gainedBuffer.length}`);
-                            // }
                         }
                     }
                 }
-                // 避免未使用參數的警告
                 void powerLevel; void bufferDuration; void bufferSampleRate; void asyncEnd;
             }
         });
 
-        this.recorder.open(() => {
+        const recorder = this.recorder;
+        recorder.open(() => {
+            if (session !== this._session) {
+                this._closeRecorder(recorder);
+                resolve(false);
+                return;
+            }
             this.recorderInitialized = true;
-            resolve();
+            resolve(true);
         }, (msg) => {
-            this._showError('Recorder error: ' + msg);
-            reject(new Error(msg));
+            this._closeRecorder(recorder);
+            if (session !== this._session) resolve(false);
+            else reject(new Error(msg));
         });
     }
 
     _getQualitySettings() {
-        // 音質等級設定表
         const qualityMap = {
-            'basic': { sampleRate: 16000, bitRate: 128 }, // 基本品質，小檔案
-            'good': { sampleRate: 22050, bitRate: 160 }, // 良好品質，平衡點 (預設)
-            'high': { sampleRate: 44100, bitRate: 192 }, // 高品質，較大檔案
-            'ultra': { sampleRate: 48000, bitRate: 256 }  // 極高品質，大檔案
+            'basic': { sampleRate: 16000, bitRate: 128 },
+            'good': { sampleRate: 22050, bitRate: 160 },
+            'high': { sampleRate: 44100, bitRate: 192 },
+            'ultra': { sampleRate: 48000, bitRate: 256 }
         };
 
         const settings = qualityMap[this.audioQuality] || qualityMap['good'];
@@ -304,12 +283,15 @@ class VoiceRecorderCard extends HTMLElement {
     }
 
     async startRecording() {
-        if (this.isRecording) return;
+        if (this.isRecording || this._starting || this._stopping) return;
+        this._starting = true;
+        const session = ++this._session;
 
         try {
             if (!this.recorderInitialized) {
-                await this.initRecorder();
+                if (!await this.initRecorder(session)) return;
             }
+            if (session !== this._session) return;
 
             this.recorder.start();
             this.isRecording = true;
@@ -317,7 +299,6 @@ class VoiceRecorderCard extends HTMLElement {
             const button = this.shadowRoot.querySelector('#recordButton');
             button.classList.add('recording');
 
-            // Set the maximum record time
             this.recordingTimeout = setTimeout(() => {
                 if (this.isRecording) {
                     this.stopRecording();
@@ -326,12 +307,21 @@ class VoiceRecorderCard extends HTMLElement {
             }, this.MAX_DURATION);
 
         } catch (error) {
-            this._showError('Recording failed: ' + error.message);
-            this.isRecording = false;
+            if (session === this._session) {
+                this._closeRecorder(this.recorder);
+                this._showError('Recording failed: ' + error.message);
+                this.isRecording = false;
+            }
+        } finally {
+            if (session === this._session) this._starting = false;
         }
     }
 
     async stopRecording() {
+        if (this._starting && !this.isRecording) {
+            this._disposeRecorder();
+            return;
+        }
         if (!this.recorder || !this.isRecording) return;
 
         if (this.recordingTimeout) {
@@ -339,12 +329,28 @@ class VoiceRecorderCard extends HTMLElement {
             this.recordingTimeout = null;
         }
 
+        const recorder = this.recorder;
+        const session = this._session;
+        const finish = () => {
+            if (this.recorder === recorder) this._closeRecorder(recorder);
+            if (session === this._session) this._stopping = false;
+        };
+        const onStopError = (error) => {
+            finish();
+            if (session === this._session) {
+                this._showError('Failed to stop recording: ' + (error?.message || error));
+            }
+        };
+
         try {
             this.isRecording = false;
+            this._stopping = true;
             const button = this.shadowRoot.querySelector('#recordButton');
             button.classList.remove('recording');
 
-            this.recorder.stop(async (blob, duration) => {
+            recorder.stop(async (blob, duration) => {
+                finish();
+                if (session !== this._session) return;
                 try {
                     if (duration < 200) {
                         this._showError('Recording too short(< 200ms)');
@@ -353,20 +359,26 @@ class VoiceRecorderCard extends HTMLElement {
 
                     const formData = new FormData();
                     const browserID = window.browser_mod?.browserID ? window.browser_mod.browserID : '';
-                    const selectValue = this.shadowRoot.querySelector('#eventnameInput').value;
+                    const selectValue = this.shadowRoot.querySelector('#eventnameInput')?.value ?? this._defaultEventName ?? '';
                     const eventName = (selectValue.trim() === '0' ? '' : selectValue.trim());
                     formData.append('file', blob, 'recording.mp3');
                     formData.append('browserid', browserID);
                     formData.append('eventname', eventName);
                     formData.append('user_id', this._hass.user.id);
 
-                    const response = await fetch('/api/voice_recorder/upload', {
+                    const auth = this._hass.auth;
+                    if (auth.expired) await VoiceRecorderCard._refreshAccessToken(auth);
+                    const upload = (token) => fetch('/api/voice_recorder/upload', {
                         method: 'POST',
-                        headers: {
-                            'Authorization': `Bearer ${this._hass.auth.accessToken}`
-                        },
+                        headers: { 'Authorization': `Bearer ${token}` },
                         body: formData
                     });
+                    const token = auth.accessToken;
+                    let response = await upload(token);
+                    if (response.status === 401 && typeof auth.refreshAccessToken === 'function') {
+                        if (auth.accessToken === token) await VoiceRecorderCard._refreshAccessToken(auth);
+                        response = await upload(auth.accessToken);
+                    }
 
                     if (!response.ok) {
                         const errorText = await response.text();
@@ -390,10 +402,10 @@ class VoiceRecorderCard extends HTMLElement {
                 } catch (error) {
                     this._showError('Failed to save recording: ' + error.message);
                 }
-            });
+            }, onStopError);
         } catch (error) {
-            this._showError('Failed to stop recording: ' + error.message);
             this.isRecording = false;
+            onStopError(error);
         }
     }
 
@@ -408,6 +420,20 @@ class VoiceRecorderCard extends HTMLElement {
         }
     }
 
+    static _refreshAccessToken(auth) {
+        if (typeof auth.refreshAccessToken !== 'function') {
+            throw new Error('Home Assistant authentication cannot be refreshed');
+        }
+        VoiceRecorderCard._tokenRefreshes ??= new WeakMap();
+        const refreshes = VoiceRecorderCard._tokenRefreshes;
+        if (!refreshes.has(auth)) {
+            const refresh = Promise.resolve().then(() => auth.refreshAccessToken())
+                .finally(() => refreshes.delete(auth));
+            refreshes.set(auth, refresh);
+        }
+        return refreshes.get(auth);
+    }
+
     _showMessage(message) {
         if (this._hass) {
             this._hass.callService('persistent_notification', 'create', {
@@ -419,16 +445,41 @@ class VoiceRecorderCard extends HTMLElement {
         }
     }
 
-    disconnectedCallback() {
-        if (this.recorder) {
-            this.recorder.close();
+    _closeRecorder(recorder) {
+        if (!recorder) return;
+        if (this.recorder === recorder) {
             this.recorder = null;
-            this.recorderInitialized = false; // 重置初始化狀態
+            this.recorderInitialized = false;
         }
+        try {
+            recorder.close();
+        } catch (error) {
+            console.warn('Failed to close recorder:', error);
+        }
+    }
+
+    _disposeRecorder() {
+        ++this._session;
+        this._starting = false;
+        this._stopping = false;
+        this.isRecording = false;
+        this._closeRecorder(this.recorder);
         if (this.recordingTimeout) {
             clearTimeout(this.recordingTimeout);
             this.recordingTimeout = null;
         }
+        this.shadowRoot?.querySelector('#recordButton')?.classList.remove('recording');
+    }
+
+    connectedCallback() {
+        document.addEventListener('visibilitychange', this._onVisibilityChange);
+        window.addEventListener('pagehide', this._onPageHide);
+    }
+
+    disconnectedCallback() {
+        document.removeEventListener('visibilitychange', this._onVisibilityChange);
+        window.removeEventListener('pagehide', this._onPageHide);
+        this._disposeRecorder();
     }
 
     set hass(hass) {
@@ -437,7 +488,7 @@ class VoiceRecorderCard extends HTMLElement {
 }
 
 console.info(
-    `%c  VOICE-RECORDER-CARD  \n%c  VERSION:    V1.0.14  `,
+    `%c  VOICE-RECORDER-CARD  \n%c  VERSION:    V1.0.15  `,
     'color: orchid; font-weight: bold; background: dimgray;',
     'color: orange; font-weight: bold; background: white;'
 );

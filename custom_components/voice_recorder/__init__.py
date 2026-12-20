@@ -18,7 +18,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.loader import async_get_integration
 from homeassistant.util.dt import now, as_timestamp, start_of_local_day
 
-from .card import async_setup_frontend, async_del_frontend
+from .card import async_register_frontend_paths, async_setup_frontend, async_del_frontend
 from .const import (
     DOMAIN,
     CONF_ENTRY_NAME,
@@ -39,6 +39,7 @@ _LOGGER = logging.getLogger(__name__)
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up global for Voice Recorder."""
+    await async_register_frontend_paths(hass)
     return True
 
 
